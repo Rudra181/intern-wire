@@ -17,11 +17,16 @@ Scrapes internships from **LinkedIn job listings**, **LinkedIn feed posts**
 (the informal "Hiring: …" posts), and **X/Twitter** — no login or signup
 anywhere — and shows them in a dashboard where every listing links straight
 to the original post. Currently tuned for **India + remote**
-internships. The server re-scrapes itself every 8 hours, so once deployed it
-stays fresh with zero extra setup. Listings older than `max_age_days`
-(default 30) are dropped at scrape time and purged from the database on
-every run, so the wire never goes stale. An **Editor's Desk** admin page
-lets you hand-pick listings that appear alongside the scraped ones.
+internships. **Updating is manual:** new listings arrive when you start a
+scrape (the **Scrape & Deploy** workflow, `python -m app.scrape`, or
+`POST /api/refresh`). Listings older than `max_age_days` (default 30) are
+dropped and purged during a scrape, so old ones stay until the next run. An
+**Editor's Desk** admin page lets you hand-pick listings that appear alongside
+the scraped ones.
+
+> A long-running server (`app/server.py`, including under Docker) also has a
+> built-in timer that is on by default (every 8 hours). Set
+> `SCRAPE_INTERVAL_HOURS=0` to keep it manual only.
 
 ## Architecture
 
@@ -37,7 +42,7 @@ lets you hand-pick listings that appear alongside the scraped ones.
                      ▼                                                   ▼
         app/server.py (FastAPI)                             app/export.py
         JSON API + static/ dashboard                        static/data.json (≤2000 rows)
-        in-process scheduler (every 8h)                     served by GitHub Pages;
+        optional timer (8h; 0 = off)                        served by GitHub Pages;
         token-gated admin API                               dashboard filters client-side
 ```
 
@@ -62,8 +67,8 @@ lets you hand-pick listings that appear alongside the scraped ones.
 ```bash
 python3 -m venv .venv
 .venv/bin/pip install -r requirements.txt
-.venv/bin/python -m app.scrape                      # optional manual scrape
-.venv/bin/uvicorn app.server:app --port 8000        # http://127.0.0.1:8000
+.venv/bin/python -m app.scrape                      # fetch listings
+SCRAPE_INTERVAL_HOURS=0 .venv/bin/uvicorn app.server:app --port 8000   # http://127.0.0.1:8000
 ```
 
 Run the tests and linter:
@@ -80,9 +85,10 @@ Or with Docker:
 docker compose up -d --build                        # http://localhost:8000
 ```
 
-On first boot with an empty database the server scrapes immediately, then
-every `SCRAPE_INTERVAL_HOURS` (default 8) after that. Admins can trigger
-one on demand (the endpoint is token-gated — an open scrape trigger would
+With `SCRAPE_INTERVAL_HOURS=0` the server never scrapes on its own. If it is
+left at the default (8, also set by the Dockerfile and `docker-compose.yml`),
+the server scrapes on boot when the database is empty and then every 8 hours.
+Either way, admins can trigger a scrape on demand (the endpoint is token-gated — an open scrape trigger would
 invite abuse and get the host's IP rate-limited):
 
 ```bash
@@ -130,7 +136,7 @@ Environment variables (all optional):
 
 | Var | Default | Meaning |
 |---|---|---|
-| `SCRAPE_INTERVAL_HOURS` | `8` | re-scrape cadence; `0` disables the scheduler |
+| `SCRAPE_INTERVAL_HOURS` | `8` | server's built-in timer, in hours; `0` = manual only |
 | `DB_PATH` | `./internships.db` | SQLite location (containers use `/data/internships.db`) |
 | `MONGODB_URI` | *(unset)* | store data in MongoDB instead of SQLite — no disk needed (see [MongoDB Atlas + Hugging Face Spaces](#mongodb-atlas--hugging-face-spaces-free-live-admin-page)) |
 | `PORT` | `8000` | listen port (set automatically by most PaaS hosts) |
@@ -282,7 +288,8 @@ page embeds the app in an iframe where browsers partition localStorage, so
 the admin unlock won't stick there.
 
 Free Spaces pause after ~48h without visitors (the next visit wakes them in
-under a minute), and the in-process scheduler only runs while awake — so
+under a minute), and the built-in timer (on by default in the container) only
+runs while awake — so
 also add `MONGODB_URI` as a GitHub Actions secret (**Settings → Secrets and
 variables → Actions**) and the existing scrape workflow writes straight to
 Atlas whenever you run it (or on a schedule, if you add one). That job also synchronizes tracked
@@ -297,8 +304,8 @@ Prefer Render instead of a Space? A `render.yaml` blueprint is included —
 same two secrets (note its free tier sleeps after ~15 idle minutes).
 
 The options below also run the actual server, with SQLite on a host with a
-persistent disk instead. The built-in scheduler handles the 8-hourly scans;
-no external cron needed.
+persistent disk instead. The Docker image turns the 8-hour timer on; set
+`SCRAPE_INTERVAL_HOURS=0` if you want to scrape only by hand.
 
 ### Railway (simplest paid PaaS, ~$5/mo)
 
@@ -338,7 +345,7 @@ A container host with a volume is simpler and cheaper.
 ### Heads-up: scraping from datacenter IPs
 
 LinkedIn is stricter with cloud-provider IPs than with home connections. The
-volume here is tiny (~16 requests per scan, 3 scans/day) and the scraper
+volume here is small (up to 18 LinkedIn jobs requests per scan) and the scraper
 backs off on 429s, so it generally works — but if a host's IP range is
 blocked, raise `delay_seconds`, lower `pages_per_query`, or run
 `python -m app.scrape` from a home machine against the same volume.
